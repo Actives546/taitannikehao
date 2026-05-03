@@ -39,34 +39,51 @@ class CrossValidator:
         if self.model is None:
             raise ValueError("模型未设置，请先调用set_model()或在初始化时传入模型")
     
-    def k_fold_cv(self, X, y, n_splits=5, shuffle=True, scoring='accuracy'):
+    def k_fold_cv(self, X, y, n_splits=5, shuffle=True, scoring='accuracy', cv_splitter=None):
         """
         K折交叉验证
         
         参数:
             X: 特征矩阵
             y: 标签
-            n_splits: 折数
-            shuffle: 是否打乱数据
+            n_splits: 折数（当cv_splitter为None时使用）
+            shuffle: 是否打乱数据（当cv_splitter为None时使用）
             scoring: 评分指标
+            cv_splitter: 预定义的交叉验证分割器（如StratifiedKFold对象），
+                         用于与网格搜索等共享同一套数据划分
         
         返回:
             交叉验证结果字典
         """
         self._check_model()
         
-        logger.info(f"\n执行 {n_splits} 折交叉验证...")
-        
-        # 创建K折分割器
-        kf = KFold(n_splits=n_splits, shuffle=shuffle, random_state=self.random_state if shuffle else None)
+        if cv_splitter is not None:
+            logger.info("\n使用预定义的交叉验证分割器执行K折交叉验证...")
+            kf = cv_splitter
+            # 尝试从分割器获取折数
+            try:
+                n_splits = kf.get_n_splits()
+            except:
+                pass
+        else:
+            logger.info(f"\n执行 {n_splits} 折交叉验证...")
+            # 创建K折分割器
+            kf = KFold(n_splits=n_splits, shuffle=shuffle, random_state=self.random_state if shuffle else None)
         
         # 执行交叉验证
         scores = cross_val_score(self.model, X, y, cv=kf, scoring=scoring, n_jobs=-1)
         
         # 计算统计信息
         mean_score = np.mean(scores)
-        std_score = np.std(scores)
-        confidence_interval = stats.norm.interval(0.95, loc=mean_score, scale=std_score/np.sqrt(n_splits))
+        std_score = np.std(scores, ddof=1)  # 使用自由度n-1的样本标准差
+        # 使用t分布计算置信区间（对于小样本更准确）
+        # 自由度 = n_splits - 1
+        confidence_interval = stats.t.interval(
+            0.95, 
+            df=n_splits - 1, 
+            loc=mean_score, 
+            scale=std_score / np.sqrt(n_splits)
+        )
         
         # 记录结果
         results = {
@@ -91,26 +108,37 @@ class CrossValidator:
         self.cv_results['k_fold'] = results
         return results
     
-    def stratified_k_fold_cv(self, X, y, n_splits=5, scoring=['accuracy', 'precision', 'recall', 'f1', 'roc_auc']):
+    def stratified_k_fold_cv(self, X, y, n_splits=5, scoring=['accuracy', 'precision', 'recall', 'f1', 'roc_auc'], cv_splitter=None):
         """
         分层K折交叉验证（保持每折中类别分布与整体一致）
         
         参数:
             X: 特征矩阵
             y: 标签
-            n_splits: 折数
+            n_splits: 折数（当cv_splitter为None时使用）
             scoring: 评分指标列表
+            cv_splitter: 预定义的交叉验证分割器（如StratifiedKFold对象），
+                         用于与网格搜索等共享同一套数据划分
         
         返回:
             交叉验证结果字典
         """
         self._check_model()
         
-        logger.info(f"\n执行分层 {n_splits} 折交叉验证...")
-        logger.info("(分层交叉验证保持每折中类别分布与整体一致，适合不平衡数据)")
-        
-        # 创建分层K折分割器
-        skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=self.random_state)
+        if cv_splitter is not None:
+            logger.info("\n使用预定义的交叉验证分割器执行分层K折交叉验证...")
+            skf = cv_splitter
+            # 尝试从分割器获取折数
+            try:
+                n_splits = skf.get_n_splits()
+            except:
+                pass
+        else:
+            logger.info(f"\n执行分层 {n_splits} 折交叉验证...")
+            logger.info("(分层交叉验证保持每折中类别分布与整体一致，适合不平衡数据)")
+            
+            # 创建分层K折分割器
+            skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=self.random_state)
         
         # 执行交叉验证（使用多个评分指标）
         cv_results = cross_validate(

@@ -17,6 +17,9 @@ class DataPreprocessor:
         self.label_encoders = {}
         self.age_impute_strategy = 'median'
         self.embarked_impute_strategy = 'mode'
+        # 票价分箱的边界（在训练集上计算）
+        self.fare_q_bins = None
+        self.fare_fill_value = None
     
     def handle_missing_values(self, df, is_train=True):
         """
@@ -62,6 +65,19 @@ class DataPreprocessor:
             # 填充登船港口缺失值
             df_copy['Embarked'] = df_copy['Embarked'].fillna(self.embarked_fill_value)
             logger.info(f"已填充 {df['Embarked'].isnull().sum()} 个登船港口缺失值")
+        
+        # 处理票价缺失值
+        if 'Fare' in df_copy.columns:
+            if is_train:
+                # 训练集时计算中位数
+                self.fare_fill_value = df_copy['Fare'].median()
+                logger.info(f"使用中位数填充票价缺失值，值为: {self.fare_fill_value:.2f}")
+            
+            # 填充票价缺失值
+            fare_null_count = df_copy['Fare'].isnull().sum()
+            df_copy['Fare'] = df_copy['Fare'].fillna(self.fare_fill_value)
+            if fare_null_count > 0:
+                logger.info(f"已填充 {fare_null_count} 个票价缺失值")
         
         return df_copy
     
@@ -130,12 +146,13 @@ class DataPreprocessor:
         
         return df_copy
     
-    def feature_engineering(self, df):
+    def feature_engineering(self, df, is_train=True):
         """
         特征工程：创建新特征
         
         参数:
             df: 输入DataFrame
+            is_train: 是否为训练集（用于确定是否存储票价分箱边界）
         
         返回:
             处理后的DataFrame
@@ -152,19 +169,43 @@ class DataPreprocessor:
             df_copy['IsAlone'] = (df_copy['FamilySize'] == 1).astype(int)
             logger.info("创建新特征: IsAlone (是否独自旅行)")
         
-        # 3. 年龄分段
+        # 3. 年龄分段（使用固定边界，不需要从训练集学习）
         if 'Age' in df_copy.columns:
             df_copy['AgeGroup'] = pd.cut(df_copy['Age'], 
                                          bins=[0, 18, 35, 50, 100], 
                                          labels=[0, 1, 2, 3])
             logger.info("创建新特征: AgeGroup (年龄分段)")
         
-        # 4. 票价分段
+        # 4. 票价分段（使用训练集的分位数边界）
         if 'Fare' in df_copy.columns:
-            # 首先填充可能的缺失值
-            df_copy['Fare'] = df_copy['Fare'].fillna(df_copy['Fare'].median())
+            if is_train:
+                # 在训练集上计算4分位数边界
+                # 使用 qcut 计算边界
+                _, self.fare_q_bins = pd.qcut(
+                    df_copy['Fare'], 4, labels=[0, 1, 2, 3], retbins=True, duplicates='drop'
+                )
+                # 确保边界包含最小值和最大值
+                self.fare_q_bins[0] = -np.inf
+                self.fare_q_bins[-1] = np.inf
+                
+                logger.info(f"在训练集上计算票价分箱边界: {self.fare_q_bins}")
+                
+                # 使用这些边界进行分箱
+                df_copy['FareGroup'] = pd.cut(
+                    df_copy['Fare'], bins=self.fare_q_bins, labels=[0, 1, 2, 3], include_lowest=True
+                )
+            else:
+                # 测试集使用训练集的边界
+                if self.fare_q_bins is None:
+                    raise ValueError("票价分箱边界尚未计算，请先在训练集上运行")
+                
+                logger.info(f"使用训练集的票价分箱边界: {self.fare_q_bins}")
+                
+                # 使用训练集的边界进行分箱
+                df_copy['FareGroup'] = pd.cut(
+                    df_copy['Fare'], bins=self.fare_q_bins, labels=[0, 1, 2, 3], include_lowest=True
+                )
             
-            df_copy['FareGroup'] = pd.qcut(df_copy['Fare'], 4, labels=[0, 1, 2, 3])
             logger.info("创建新特征: FareGroup (票价分段)")
         
         # 5. 从姓名中提取称号（如果有Name列）
@@ -207,7 +248,7 @@ class DataPreprocessor:
         df_copy = self.handle_missing_values(df_copy, is_train)
         
         # 特征工程
-        df_copy = self.feature_engineering(df_copy)
+        df_copy = self.feature_engineering(df_copy, is_train)
         
         # 确定需要删除的列
         if drop_cols is None:
