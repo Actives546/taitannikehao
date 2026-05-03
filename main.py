@@ -71,6 +71,19 @@ def run_full_pipeline(data_path=None, test_size=0.2,
         stratify=True
     )
     
+    # 创建统一的交叉验证分割器（用于网格搜索和交叉验证共享同一套数据划分）
+    from sklearn.model_selection import StratifiedKFold
+    
+    logger.info(f"\n创建统一的分层 {cv_folds} 折交叉验证分割器...")
+    logger.info("（网格搜索和交叉验证将使用相同的数据划分，确保结果可比）")
+    
+    # 使用 StratifiedKFold 保持类别分布，设置固定的 random_state 确保可复现
+    cv_splitter = StratifiedKFold(
+        n_splits=cv_folds,
+        shuffle=True,
+        random_state=42
+    )
+    
     # 3. 模型训练
     logger.info("\n【步骤3】训练决策树模型")
     logger.info("-"*70)
@@ -90,12 +103,13 @@ def run_full_pipeline(data_path=None, test_size=0.2,
         logger.info("  - max_leaf_nodes: 限制最大叶节点数")
         logger.info("  - min_impurity_decrease: 增加分裂所需的最小不纯度减少")
         
-        # 训练模型
+        # 训练模型（使用统一的交叉验证分割器）
         trainer.train_with_overfitting_prevention(
             X_train, y_train, 
             X_test, y_test,
             use_grid_search=True,
-            cv=cv_folds
+            cv=cv_folds,
+            cv_splitter=cv_splitter
         )
         
         logger.info(f"\n最佳模型参数: {trainer.best_params_}")
@@ -152,13 +166,24 @@ def run_full_pipeline(data_path=None, test_size=0.2,
         
         cv = CrossValidator(trainer.model)
         
-        # K折交叉验证
+        # K折交叉验证（使用统一的分割器）
         logger.info(f"执行 {cv_folds} 折交叉验证...")
-        cv_results = cv.k_fold_cv(X, y, n_splits=cv_folds, shuffle=True)
+        logger.info("（使用与网格搜索相同的数据划分，确保结果可比）")
+        cv_results = cv.k_fold_cv(
+            X_train, y_train, 
+            n_splits=cv_folds, 
+            shuffle=True,
+            cv_splitter=cv_splitter
+        )
         
-        # 分层K折交叉验证
+        # 分层K折交叉验证（使用统一的分割器）
         logger.info(f"\n执行分层 {cv_folds} 折交叉验证...")
-        stratified_results = cv.stratified_k_fold_cv(X, y, n_splits=cv_folds)
+        logger.info("（使用与网格搜索相同的数据划分，确保结果可比）")
+        stratified_results = cv.stratified_k_fold_cv(
+            X_train, y_train, 
+            n_splits=cv_folds,
+            cv_splitter=cv_splitter
+        )
         
         # 绘制交叉验证结果
         cv.plot_cv_results()

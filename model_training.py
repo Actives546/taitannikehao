@@ -84,7 +84,7 @@ class DecisionTreeTrainer:
         return self.model
     
     def train_with_overfitting_prevention(self, X_train, y_train, X_val=None, y_val=None,
-                                            use_grid_search=True, cv=5):
+                                            use_grid_search=True, cv=5, cv_splitter=None):
         """
         训练模型并防止过拟合（通过网格搜索或随机搜索优化超参数）
         
@@ -101,7 +101,9 @@ class DecisionTreeTrainer:
             X_val: 验证特征（可选）
             y_val: 验证标签（可选）
             use_grid_search: 是否使用网格搜索（否则使用随机搜索）
-            cv: 交叉验证折数
+            cv: 交叉验证折数（当cv_splitter为None时使用）
+            cv_splitter: 预定义的交叉验证分割器（如StratifiedKFold对象），
+                         用于与其他交叉验证共享同一套数据划分
         
         返回:
             训练好的模型
@@ -119,6 +121,15 @@ class DecisionTreeTrainer:
             'class_weight': [None, 'balanced']
         }
         
+        # 确定使用的交叉验证方式
+        # 如果提供了 cv_splitter，则使用它（用于与其他交叉验证共享同一套数据划分）
+        if cv_splitter is not None:
+            actual_cv = cv_splitter
+            logger.info("使用预定义的交叉验证分割器（与其他交叉验证共享数据划分）")
+        else:
+            actual_cv = cv
+            logger.info(f"使用默认的 {cv} 折交叉验证")
+        
         # 基础模型
         base_model = DecisionTreeClassifier(random_state=self.random_state)
         
@@ -127,7 +138,7 @@ class DecisionTreeTrainer:
             search = GridSearchCV(
                 estimator=base_model,
                 param_grid=param_grid,
-                cv=cv,
+                cv=actual_cv,
                 scoring='accuracy',
                 n_jobs=-1,
                 verbose=1
@@ -138,7 +149,7 @@ class DecisionTreeTrainer:
                 estimator=base_model,
                 param_distributions=param_grid,
                 n_iter=100,
-                cv=cv,
+                cv=actual_cv,
                 scoring='accuracy',
                 n_jobs=-1,
                 verbose=1,
